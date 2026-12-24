@@ -1,0 +1,36 @@
+name: Debian Trixie Live Build Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: debian-livebuild-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-minimal-live-iso:
+    name: Build minimal Debian 13 Live ISO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and verify minimal Debian Trixie Live ISO
+        shell: bash
+        run: bash scripts/livebuild-smoke.sh
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-livebuild-smoke-report
+          path: |
+            ${{ runner.temp }}/fermi-livebuild-smoke/build.log
+            ${{ runner.temp }}/fermi-livebuild-smoke/manifest.txt
+          if-no-files-found: warn
+          retention-days: 2

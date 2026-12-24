@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+BUILD_ROOT="${RUNNER_TEMP:-/tmp}/fermi-livebuild-smoke"
+BUILD_DIR="$BUILD_ROOT/config"
+LOG_FILE="$BUILD_ROOT/build.log"
+MANIFEST="$BUILD_ROOT/manifest.txt"
+
+mkdir -p "$BUILD_ROOT"
+: > "$LOG_FILE"
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+on_error() {
+    local status=$?
+    echo
+    echo "ERROR: Debian Live smoke build failed (exit=$status)."
+    echo "Build directory: $BUILD_DIR"
+    echo "Log file: $LOG_FILE"
+    echo "Last 100 log lines:"
+    tail -n 100 "$LOG_FILE" || true
+    exit "$status"
+}
+trap on_error ERR
+
+printf '%s\n' '========== RUNNER =========='
+date -u '+UTC: %Y-%m-%d %H:%M:%S'
+uname -a
+nproc
+free -h
+df -h "$RUNNER_TEMP" 2>/dev/null || df -h /
+
+if ! command -v sudo >/dev/null 2>&1; then
+    echo 'ERROR: sudo is required.'
+    exit 1
+fi
+sudo -n true
+
+printf '\n%s\n' '========== INSTALL BUILD TOOLS =========='
+sudo apt-get update
+sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    live-build \
+    debootstrap \
+    xorriso \
+    squashfs-tools \
+    isolinux \
+    syslinux-common \
+    syslinux-utils \
+    grub-pc-bin \
+    grub-efi-amd64-bin \
+    mtools \
+    dosfstools \
+    ca-certificates
+
+printf '\n%s\n' '========== TOOL VERSIONS =========='
+lb --version
+debootstrap --version | head -n 1
+xorriso -version | head -n 2
+mksquashfs -version | head -n 1
+
+printf '\n%s\n' '========== RUNTIME MOUNT CAPABILITIES =========='
+if ! test -c /dev/loop-control; then
+    echo 'ERROR: /dev/loop-control is missing.'
+    exit 1
+fi
+sudo losetup -f
+
+# The runner preflight already tested bind/proc mounts. Recheck the required
+# bind/proc operations here before invoking live-build.
+MOUNT_TEST="$BUILD_ROOT/mount-test"
+mkdir -p "$MOUNT_TEST/src" "$MOUNT_TEST/dst" "$MOUNT_TEST/proc"
+printf 'bind-ok\n' > "$MOUNT_TEST/src/probe.txt"
+sudo mount --bind "$MOUNT_TEST/src" "$MOUNT_TEST/dst"
+cat "$MOUNT_TEST/dst/probe.txt"
+sudo umount "$MOUNT_TEST/dst"
+sudo mount -t proc proc "$MOUNT_TEST/proc"
+sudo test -r "$MOUNT_TEST/proc/self/status"
+sudo umount "$MOUNT_TEST/proc"
+echo 'PASS: bind mount and proc mount work.'
+
+printf '\n%s\n' '========== CONFIGURE MINIMAL DEBIAN 13 LIVE =========='
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR/config/package-lists"
+cd "$BUILD_DIR"
+
+cat > config/package-lists/00-smoke.list.chroot <<'PACKAGES'
+live-boot
+systemd-sysv
+linux-image-amd64
+ca-certificates
+PACKAGES
+
+sudo lb config \
+    --mode debian \
+    --distribution trixie \
+    --architectures amd64 \
+    --binary-images iso-hybrid \
+    --archive-areas 'main contrib non-free non-free-firmware' \
+    --debootstrap-options '--variant=minbase' \
+    --apt-recommends false \
+    --debian-installer false \
+    --bootappend-live 'boot=live components hostname=fermi-smoke username=user quiet'
+
+printf '\n%s\n' '========== BUILD ISO =========='
+sudo lb build
+
+printf '\n%s\n' '========== VERIFY ISO =========='
+ISO_FILE="$(find "$BUILD_DIR" -maxdepth 1 -type f -name '*.iso' -print -quit)"
+if [[ -z "$ISO_FILE" ]]; then
+    echo 'ERROR: live-build finished but no ISO file was found.'
+    exit 1
+fi
+
+file "$ISO_FILE"
+xorriso -indev "$ISO_FILE" -toc
+ISO_BYTES="$(stat -c '%s' "$ISO_FILE")"
+ISO_SHA256="$(sha256sum "$ISO_FILE" | awk '{print $1}')"
+
+{
+    echo 'Result: SUCCESS'
+    echo 'Distribution: Debian 13 (Trixie)'
+    echo 'Image type: minimal Live ISO (smoke test; no Xfce/NVIDIA patches yet)'
+    echo "ISO filename: $(basename "$ISO_FILE")"
+    echo "ISO bytes: $ISO_BYTES"
+    echo "ISO SHA256: $ISO_SHA256"
+    echo "Runner kernel: $(uname -r)"
+    echo "Build log: $LOG_FILE"
+} | tee "$MANIFEST"
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    {
+        echo '## Debian Trixie Live Build Smoke Test'
+        echo
+        echo '- Result: **SUCCESS**'
+        echo '- Target: Debian 13 (Trixie), amd64'
+        echo '- Image: minimal Live ISO; Xfce and Fermi GPU patches are not included in this smoke test.'
+        echo "- ISO: \\`$(basename "$ISO_FILE")\\`"
+        echo "- Size: $ISO_BYTES bytes"
+        echo "- SHA256: \\`$ISO_SHA256\\`"
+    } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+echo
+echo 'SUCCESS: minimal Debian Trixie Live ISO built and inspected.'
+echo "ISO path: $ISO_FILE"
+echo "Build log: $LOG_FILE"
