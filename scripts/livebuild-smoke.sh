@@ -112,6 +112,30 @@ linux-image-amd64
 ca-certificates
 PACKAGES
 
+# Provide legacy Syslinux paths expected by Ubuntu live-build.
+mkdir -p config/includes.chroot/usr/lib/syslinux
+
+if [[ ! -s /usr/lib/ISOLINUX/isolinux.bin ]]; then
+    echo "ERROR: isolinux.bin is missing on the build runner."
+    exit 1
+fi
+
+if [[ ! -s /usr/lib/syslinux/modules/bios/vesamenu.c32 ]]; then
+    echo "ERROR: vesamenu.c32 is missing on the build runner."
+    exit 1
+fi
+
+install -D -m 0644 \
+    /usr/lib/ISOLINUX/isolinux.bin \
+    config/includes.chroot/usr/lib/syslinux/isolinux.bin
+
+install -D -m 0644 \
+    /usr/lib/syslinux/modules/bios/vesamenu.c32 \
+    config/includes.chroot/usr/lib/syslinux/vesamenu.c32
+
+echo "========== SYS­LINUX COMPATIBILITY FILES =========="
+ls -lh config/includes.chroot/usr/lib/syslinux/
+
 sudo lb config \
     --mode debian \
     --distribution trixie \
