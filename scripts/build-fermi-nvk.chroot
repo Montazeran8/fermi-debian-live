@@ -129,7 +129,7 @@ BUILD_DEPS=(
     libllvmspirvlib-19-dev python3-ply
     llvm-dev meson ninja-build pkg-config python3-mako
     python3-packaging python3-yaml rustc cargo spirv-tools
-    wayland-protocols xorgproto zlib1g-dev libzstd-dev libxml2-dev
+    wayland-protocols x11proto-dev zlib1g-dev libzstd-dev libxml2-dev
     llvm-spirv-19
 )
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${BUILD_DEPS[@]}"
