@@ -117,10 +117,27 @@ esac
 echo "PASS: target Nouveau module is built at $DKMS_MODULE_PATH"
 
 printf '\n========== INSTALL MESA NVK BUILD DEPENDENCIES =========\n'
+BACKPORT_ELFUTILS_DEPS=(elfutils libelf-dev)
+printf '\n========== INSTALL MATCHED ELFUTILS BACKPORT SET =========\n'
+for package in "${BACKPORT_ELFUTILS_DEPS[@]}"; do
+    versions=$(apt-cache madison "$package" | awk '{print $3}')
+    if ! grep -Fq '~bpo13+' <<< "$versions"; then
+        apt-cache policy "$package" || true
+        fail "No Trixie Backports version is available for $package."
+    fi
+done
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    -t trixie-backports "${BACKPORT_ELFUTILS_DEPS[@]}"
+for package in "${BACKPORT_ELFUTILS_DEPS[@]}" libasm1t64 libdebuginfod1t64 libdw1t64 libelf1t64; do
+    version=$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)
+    [[ "$version" == *'~bpo13+'* ]] || fail "$package was not installed from the matched Trixie Backports elfutils set: ${version:-missing}"
+    echo "verified $package $version"
+done
+
 BUILD_DEPS=(
     build-essential gcc-14 make bc
-    bison cbindgen bindgen clang cmake elfutils flex glslang-tools
-    libdrm-dev libelf-dev libexpat1-dev libdisplay-info-dev libclang-dev
+    bison cbindgen bindgen clang cmake flex glslang-tools
+    libdrm-dev libexpat1-dev libdisplay-info-dev libclang-dev
     libvulkan-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev
     libxrandr-dev libxshmfence-dev libxfixes-dev libxext-dev
     libxcb-keysyms1-dev libxcb-glx0-dev libxcb-shm0-dev
