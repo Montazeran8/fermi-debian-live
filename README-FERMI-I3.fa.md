@@ -7,7 +7,7 @@
 - Debian 13 Trixie Live، معماری amd64
 - Xorg + i3 (بدون Xfce و بدون Display Manager)
 - NVIDIA GT 730 GF108، شناسهٔ PCI برابر `10DE:0F02`
-- کرنل نسخه‌دار Debian Trixie Backports: `6.18.15+deb13-amd64`، بستهٔ قفل‌شده `6.18.15-1~bpo13+1`
+- کرنل نسخه‌دار Debian Trixie Backports: `7.3.8+deb13-amd64`، همراه `linux-modules` و `linux-headers` متناظر؛ هر سه با نسخهٔ `7.3.8-1~bpo13+1` قفل می‌شوند
 - Nouveau DKMS نسخهٔ `3.1.1`؛ نام بستهٔ DKMS برابر `nouveau-dkms` و نام ماژول کرنل `nouveau` است
 - حساب Live با نام `fermi` و رمز پیش‌فرض `live`؛ عضو گروه‌های `render`، `systemd-journal` و `sudo`. فقط دو فرمان `fermi-install-firmware` و `fermi-load-driver` بدون رمز sudo اجرا می‌شوند؛ سایر فرمان‌های مدیریتی رمز `live` می‌خواهند. X با وجود نصب `xinit` خودکار اجرا نمی‌شود و باید دستی شروع شود.
 - Mesa `26.3.2` با patch queue تگ `v26.3.2-1` برای NVK/NAK
@@ -54,8 +54,9 @@ Artifact اصلی با نام `fermi-debian13-i3-nvk-live` خواهد بود. گ
 ## منابع نسخه‌بندی‌شده
 
 - Nouveau DKMS v3.1.1: https://github.com/Twilight0/nouveau-dkms/releases/tag/v3.1.1
-- Debian kernel 6.18.15: https://packages.debian.org/trixie-backports/amd64/linux-image-6.18.15+deb13-amd64
-- Debian headers 6.18.15: https://packages.debian.org/trixie-backports/linux-headers-6.18.15+deb13-amd64
+- Debian kernel 7.3.8: https://packages.debian.org/trixie-backports/kernel/linux-image-7.3.8%2Bdeb13-amd64
+- Debian kernel modules 7.3.8: https://packages.debian.org/trixie-backports/kernel/linux-modules-7.3.8%2Bdeb13-amd64
+- Debian headers 7.3.8: https://packages.debian.org/trixie-backports/kernel/linux-headers-7.3.8%2Bdeb13-amd64
 - i3 package: https://packages.debian.org/trixie/i3
 - suckless-tools (provides dmenu): https://packages.debian.org/trixie/suckless-tools
 - NVK Fermi patch queue: https://github.com/Twilight0/vulkan-nouveau-aliveos/tree/v26.3.2-1

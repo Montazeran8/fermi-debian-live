@@ -6,7 +6,7 @@ BUILD_ROOT="${RUNNER_TEMP:-/tmp}/fermi-debian-live-custom"
 BUILD_DIR="$BUILD_ROOT/config"
 LOG_FILE="$BUILD_ROOT/build.log"
 MANIFEST="$BUILD_ROOT/manifest.txt"
-KERNEL_RELEASE='6.18.15+deb13-amd64'
+KERNEL_RELEASE='7.3.8+deb13-amd64'
 
 mkdir -p "$BUILD_ROOT"
 : > "$LOG_FILE"
@@ -26,6 +26,17 @@ on_error() {
         echo '========== KERNELS IN CHROOT =========='
         sudo chroot "$BUILD_DIR/chroot" sh -c \
             'find /boot -maxdepth 1 -type f \( -name "vmlinuz-*" -o -name "initrd.img-*" \) -printf "%f\n" | sort -V' || true
+        echo
+        echo '========== PINNED BACKPORT PACKAGE CANDIDATES =========='
+        sudo chroot "$BUILD_DIR/chroot" apt-cache policy \
+            linux-image-7.3.8+deb13-amd64 \
+            linux-modules-7.3.8+deb13-amd64 \
+            linux-headers-7.3.8+deb13-amd64 || true
+        echo
+        echo '========== INSTALLED KERNEL PACKAGES =========='
+        sudo chroot "$BUILD_DIR/chroot" dpkg-query -W \
+            -f='${db:Status-Status} ${binary:Package} ${Version}\n' \
+            'linux-image-*' 'linux-modules-*' 'linux-headers-*' 2>/dev/null || true
         echo
         echo '========== DKMS STATUS =========='
         sudo chroot "$BUILD_DIR/chroot" dkms status || true
@@ -490,16 +501,17 @@ echo 'PASS: Debian Trixie security InRelease was fetched successfully.'
 printf '\n%s\n' '========== VERIFY FINAL CHROOT CONTENTS =========='
 sudo chroot "$BUILD_DIR/chroot" dpkg-query -W \
     -f='${binary:Package} ${Version}\n' \
-    'linux-image-6.18.15+deb13-amd64' \
-    'linux-headers-6.18.15+deb13-amd64' \
+    'linux-image-7.3.8+deb13-amd64' \
+    'linux-modules-7.3.8+deb13-amd64' \
+    'linux-headers-7.3.8+deb13-amd64' \
     'nouveau-dkms' \
     'i3' \
     'xserver-xorg-core'
 sudo chroot "$BUILD_DIR/chroot" test -s /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so
 sudo chroot "$BUILD_DIR/chroot" test -s /usr/share/vulkan/icd.d/nouveau_icd.json
-sudo chroot "$BUILD_DIR/chroot" test -s /lib/modules/6.18.15+deb13-amd64/updates/dkms/nouveau.ko || \
-    sudo chroot "$BUILD_DIR/chroot" test -s /lib/modules/6.18.15+deb13-amd64/updates/dkms/nouveau.ko.xz || \
-    sudo chroot "$BUILD_DIR/chroot" test -s /lib/modules/6.18.15+deb13-amd64/updates/dkms/nouveau.ko.zst
+sudo chroot "$BUILD_DIR/chroot" test -s /lib/modules/7.3.8+deb13-amd64/updates/dkms/nouveau.ko || \
+    sudo chroot "$BUILD_DIR/chroot" test -s /lib/modules/7.3.8+deb13-amd64/updates/dkms/nouveau.ko.xz || \
+    sudo chroot "$BUILD_DIR/chroot" test -s /lib/modules/7.3.8+deb13-amd64/updates/dkms/nouveau.ko.zst
 echo 'PASS: final chroot contains i3, pinned kernel, DKMS module and patched NVK ICD.'
 
 printf '\n%s\n' '========== VERIFY CUSTOM ISO =========='
