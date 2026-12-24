@@ -119,6 +119,7 @@ sudo lb config \
     --binary-images iso-hybrid \
     --archive-areas 'main contrib non-free non-free-firmware' \
     --security false \
+    --initsystem systemd \
     --bootstrap-flavour minimal \
     --apt-recommends false \
     --debian-installer false \
