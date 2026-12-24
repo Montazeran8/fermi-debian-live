@@ -192,17 +192,17 @@ sudo lb config \
     --bootappend-live 'boot=live components hostname=fermi-smoke username=user quiet'
 
 # Add the correct Debian 13 security repository.
-mkdir -p config/archives
+sudo install -d -m 0755 config/archives
 
-SECURITY_REPOSITORY='deb http://security.debian.org/debian-security/ trixie-security main contrib non-free non-free-firmware'
+SECURITY_REPOSITORY='deb https://security.debian.org/debian-security/ trixie-security main contrib non-free non-free-firmware'
 
 # Repository used during image construction.
 printf '%s\n' "$SECURITY_REPOSITORY" \
-    > config/archives/00-debian-security.list.chroot
+    | sudo tee config/archives/00-debian-security.list.chroot > /dev/null
 
 # Repository available in the resulting Live system.
 printf '%s\n' "$SECURITY_REPOSITORY" \
-    > config/archives/00-debian-security.list.binary
+    | sudo tee config/archives/00-debian-security.list.binary > /dev/null
 
 echo "========== DEBIAN SECURITY REPOSITORIES =========="
 cat config/archives/00-debian-security.list.chroot
