@@ -335,6 +335,16 @@ cat config/archives/00-debian-security.list.binary
 printf '\n%s\n' '========== BUILD ISO =========='
 sudo lb build
 
+# Verify that the Debian Trixie security repository was used.
+if ! grep -Eiq \
+    'security\.debian\.org/debian-security.*trixie-security|trixie-security.*InRelease' \
+    "$LOG_FILE"; then
+    echo "ERROR: Debian Trixie security repository was not detected in build.log."
+    exit 1
+fi
+
+echo "PASS: Debian Trixie security repository was detected."
+
 printf '\n%s\n' '========== VERIFY ISO =========='
 ISO_FILE="$(find "$BUILD_DIR" -maxdepth 1 -type f -name '*.iso' -print -quit)"
 if [[ -z "$ISO_FILE" ]]; then
@@ -365,9 +375,9 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         echo '- Result: **SUCCESS**'
         echo '- Target: Debian 13 (Trixie), amd64'
         echo '- Image: minimal Live ISO; Xfce and Fermi GPU patches are not included in this smoke test.'
-        echo "- ISO: \\`$(basename "$ISO_FILE")\\`"
+        echo "- ISO: $(basename "$ISO_FILE")"
         echo "- Size: $ISO_BYTES bytes"
-        echo "- SHA256: \\`$ISO_SHA256\\`"
+        echo "- SHA256: $ISO_SHA256"
     } >> "$GITHUB_STEP_SUMMARY"
 fi
 
