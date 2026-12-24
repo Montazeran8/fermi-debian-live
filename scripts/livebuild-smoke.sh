@@ -46,18 +46,22 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommen
     syslinux-common \
     syslinux-utils \
     grub-pc-bin \
-        grub-efi-amd64-bin \
+    grub-efi-amd64-bin \
     mtools \
     dosfstools \
+    debian-archive-keyring \
     ca-certificates
+
+# Verify Debian archive signing keyring.
+if [[ ! -s /usr/share/keyrings/debian-archive-keyring.gpg ]]; then
+    echo "ERROR: Debian archive keyring is missing."
+    exit 1
+fi
+
+echo "PASS: Debian archive keyring is available."
 
 # Fix the outdated Contents index URL in Ubuntu live-build.
 LB_KERNEL_SCRIPT="/usr/lib/live/build/lb_chroot_linux-image"
-
-if [[ ! -f "$LB_KERNEL_SCRIPT" ]]; then
-    echo "ERROR: live-build kernel script not found."
-    exit 1
-fi
 
 sudo sed -i \
     -e 's|${LB_PARENT_DISTRIBUTION}/Contents-${LB_ARCHITECTURES}.gz|${LB_PARENT_DISTRIBUTION}/main/Contents-${LB_ARCHITECTURES}.gz|g' \
@@ -187,6 +191,23 @@ sudo lb config \
     --syslinux-theme live-build \
     --bootappend-live 'boot=live components hostname=fermi-smoke username=user quiet'
 
+# Add the correct Debian 13 security repository.
+mkdir -p config/archives
+
+SECURITY_REPOSITORY='deb http://security.debian.org/debian-security/ trixie-security main contrib non-free non-free-firmware'
+
+# Repository used during image construction.
+printf '%s\n' "$SECURITY_REPOSITORY" \
+    > config/archives/00-debian-security.list.chroot
+
+# Repository available in the resulting Live system.
+printf '%s\n' "$SECURITY_REPOSITORY" \
+    > config/archives/00-debian-security.list.binary
+
+echo "========== DEBIAN SECURITY REPOSITORIES =========="
+cat config/archives/00-debian-security.list.chroot
+cat config/archives/00-debian-security.list.binary
+
 printf '\n%s\n' '========== BUILD ISO =========='
 sudo lb build
 
@@ -228,5 +249,5 @@ fi
 
 echo
 echo 'SUCCESS: minimal Debian Trixie Live ISO built and inspected.'
-echo "ISO path: $ISO_FILE"
-echo "Build log: $LOG_FILE"
+echo "- ISO: $(basename "$ISO_FILE")"
+echo "- SHA256: $ISO_SHA256"
