@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+LOG=/var/log/fermi-customize.log
+exec > >(tee -a "$LOG") 2>&1
+
+KERNEL_RELEASE='6.18.15+deb13-amd64'
+KERNEL_PACKAGE_VERSION='6.18.15-1~bpo13+1'
+KERNEL_IMAGE='linux-image-6.18.15+deb13-amd64'
+KERNEL_HEADERS='linux-headers-6.18.15+deb13-amd64'
+DKMS_VERSION='3.1.1'
+DKMS_MODULE_NAME='nouveau-dkms'
+DKMS_DEB='/opt/fermi/packages/nouveau-dkms_3.1.1-1_all.deb'
+DKMS_DEB_SHA256='55ddbbf160b11deee3ce117f2c6ce8151fde36813e3b861745f8908c6f90a9bf'
+MESA_VERSION='26.3.2'
+NVK_TAG='v26.3.2-1'
+WORK='/var/tmp/fermi-nvk-build'
+
+fail() { echo "ERROR: $*" >&2; exit 1; }
+
+[[ "$(id -u)" -eq 0 ]] || fail 'This hook must run as root inside the live-build chroot.'
+for group in render systemd-journal sudo; do
+    getent group "$group" >/dev/null || fail "Required live-user group is missing: $group"
+done
+if command -v visudo >/dev/null 2>&1; then
+    visudo -cf /etc/sudoers.d/fermi-live || fail 'The fermi-live sudoers file is invalid.'
+fi
+[[ -s "$DKMS_DEB" ]] || fail "Missing DKMS package: $DKMS_DEB"
+printf '%s  %s\n' "$DKMS_DEB_SHA256" "$DKMS_DEB" | sha256sum -c -
+
+printf '\n========== CONFIGURE TRIXIE BACKPORTS =========\n'
+BACKPORTS_FILE='/etc/apt/sources.list.d/fermi-extra.list'
+[[ -s "$BACKPORTS_FILE" ]] || fail "Missing repository file: $BACKPORTS_FILE"
+grep -Eq '^[[:space:]]*deb[[:space:]]+https://deb\.debian\.org/debian[[:space:]]+trixie-backports([[:space:]]|$)' "$BACKPORTS_FILE" || \
+    fail 'The Trixie Backports repository is not configured in fermi-extra.list.'
+apt-get update
+
+printf '\n========== INSTALL PINNED KERNEL AND HEADERS =========\n'
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    -t trixie-backports \
+    "$KERNEL_IMAGE=$KERNEL_PACKAGE_VERSION" \
+    "$KERNEL_HEADERS=$KERNEL_PACKAGE_VERSION"
+
+# Remove all other versioned kernel images and the moving meta-package.
+mapfile -t OLD_KERNEL_PACKAGES < <(
+    dpkg-query -W -f='${db:Status-Status}\t${Package}\n' 'linux-image-[0-9]*' 2>/dev/null |
+    awk -F '\t' -v keep="$KERNEL_IMAGE" '$1 == "installed" && $2 != keep {print $2}'
+)
+if [[ ${#OLD_KERNEL_PACKAGES[@]} -gt 0 ]]; then
+    printf 'Removing older kernel packages:\n'
+    printf '  %s\n' "${OLD_KERNEL_PACKAGES[@]}"
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y "${OLD_KERNEL_PACKAGES[@]}"
+fi
+if dpkg-query -W -f='${db:Status-Status}' linux-image-amd64 2>/dev/null | grep -qx installed; then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y linux-image-amd64
+fi
+apt-mark hold "$KERNEL_IMAGE" "$KERNEL_HEADERS"
+
+KERNEL_COUNT=$(find /boot -maxdepth 1 -type f -name 'vmlinuz-*' | wc -l)
+INITRD_COUNT=$(find /boot -maxdepth 1 -type f -name 'initrd.img-*' | wc -l)
+[[ "$KERNEL_COUNT" -eq 1 ]] || fail "Expected exactly one kernel image, found $KERNEL_COUNT"
+[[ "$INITRD_COUNT" -eq 1 ]] || fail "Expected exactly one initramfs image, found $INITRD_COUNT"
+[[ -s "/boot/vmlinuz-$KERNEL_RELEASE" ]] || fail "Expected kernel image /boot/vmlinuz-$KERNEL_RELEASE is missing"
+[[ -s "/boot/initrd.img-$KERNEL_RELEASE" ]] || fail "Expected initramfs /boot/initrd.img-$KERNEL_RELEASE is missing"
+
+printf '\n========== INSTALL AND BUILD NOUVEAU DKMS =========\n'
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    dkms build-essential gcc-14 make bc kmod
+
+dpkg -i "$DKMS_DEB" || DEBIAN_FRONTEND=noninteractive apt-get install -f -y
+
+dkms status || true
+# The Debian package's DKMS name is nouveau-dkms; the built kernel module is nouveau.
+# Its postinst normally builds the installed target kernel. If it did not, build/install
+# only this exact package version for the pinned kernel (autoinstall accepts no -k option).
+DKMS_STATUS=$(dkms status -m "$DKMS_MODULE_NAME" -v "$DKMS_VERSION" -k "$KERNEL_RELEASE" 2>/dev/null || true)
+if ! grep -q 'installed' <<< "$DKMS_STATUS"; then
+    echo "DKMS package is not installed for $KERNEL_RELEASE yet; building explicitly."
+    dkms build -m "$DKMS_MODULE_NAME" -v "$DKMS_VERSION" -k "$KERNEL_RELEASE"
+    dkms install -m "$DKMS_MODULE_NAME" -v "$DKMS_VERSION" -k "$KERNEL_RELEASE"
+fi
+depmod -a "$KERNEL_RELEASE"
+DKMS_STATUS=$(dkms status -m "$DKMS_MODULE_NAME" -v "$DKMS_VERSION" -k "$KERNEL_RELEASE" 2>/dev/null || true)
+echo "$DKMS_STATUS"
+grep -q 'installed' <<< "$DKMS_STATUS" || fail 'nouveau-dkms is not installed for the pinned kernel.'
+DKMS_MODULE_PATH=$(modinfo -k "$KERNEL_RELEASE" -n nouveau 2>/dev/null || true)
+[[ -n "$DKMS_MODULE_PATH" ]] || fail 'modinfo cannot find the Nouveau module for the target kernel.'
+case "$DKMS_MODULE_PATH" in
+    */updates/dkms/*) ;;
+    *) fail "Nouveau resolved to a non-DKMS module: $DKMS_MODULE_PATH" ;;
+esac
+echo "PASS: target Nouveau module is built at $DKMS_MODULE_PATH"
+
+printf '\n========== INSTALL MESA NVK BUILD DEPENDENCIES =========\n'
+BUILD_DEPS=(
+    build-essential gcc-14 make bc
+    bison cbindgen bindgen clang cmake elfutils flex glslang-tools
+    libdrm-dev libelf-dev libexpat1-dev libdisplay-info-dev libclang-dev
+    libvulkan-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev
+    libxrandr-dev libxshmfence-dev libxfixes-dev libxext-dev
+    libxcb-keysyms1-dev libxcb-glx0-dev libxcb-shm0-dev
+    libxcb-dri2-0-dev libxcb-dri3-dev libxcb-present-dev
+    libxcb-randr0-dev libxcb-xfixes0-dev libxcb-sync-dev libxcb-shape0-dev
+    libllvmspirvlib-19-dev python3-ply
+    llvm-dev meson ninja-build pkg-config python3-mako
+    python3-packaging python3-yaml rustc cargo spirv-tools
+    wayland-protocols xorgproto zlib1g-dev libzstd-dev libxml2-dev
+    llvm-spirv-19
+)
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${BUILD_DEPS[@]}"
+
+printf '\n========== DOWNLOAD AND VERIFY MESA 26.3.2 SOURCES =========\n'
+rm -rf "$WORK"
+mkdir -p "$WORK/downloads" "$WORK/src"
+cd "$WORK/downloads"
+
+curl --fail --location --retry 3 --retry-delay 2 \
+    "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz" \
+    -o "mesa-${MESA_VERSION}.tar.xz"
+
+cat > SHA256SUMS <<'SUMS'
+a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d  mesa-26.3.2.tar.xz
+0f0f3d9b6c10842a4a2470a6dbee5ffe836d821066f760f4b39b7a400f8a7007  0001-nouveau-nvk-nak-initial-Fermi-NVC3-SM20-bring-up.patch
+f88413bdfd41c2cb53ffca4da5bbac307144e1f2adfe40b4322719c9fa64ab1b  0002-nouveau-nvk-nak-Fermi-bound-textures-and-NV9039-M2MF.patch
+c7784c532b5484cc134ed0ade6d92bc21fdd650379eac7eaad16beb779c995ae  0003-nouveau-nvk-nak-Fermi-compute-dynamic-tex-txs-and-SU.patch
+08533d2694e703c0585cc6d24ea34b6900db1de0239055ccc9cec8178fbc0193  0004-nouveau-nvk-Fermi-NV9039-M2MF-fill-update-and-subcha.patch
+cf39621039dc0552bb8e547869dc7b5209de9df4d0c219485433a24d68eac1e6  0005-nouveau-nak-SM20-place-oDepth-immediately-after-colo.patch
+5585bb8ff859b9173f989c7ac92b0ff2e0e0c89bbca7296b1394de792cbb17e6  0006-nouveau-nvk-nak-Fermi-compute-3D-CB0-indirect-dispat.patch
+278852c8054f02fe6ebda9d551848615d91ed70dd4b7e2660f6ad750225994d5  0007-nouveau-nvk-nak-Fermi-conformance-fixes-storage-image.patch
+aefe104bd06b0bdf7301440c1d2159befb52ba26bf936aca3ba1c070fa09aac7  0008-nouveau-nvk-nak-Fermi-3D-storage-image-z-tiling.patch
+68cf89d04a47597cdc95e450f506748cc662b4337693f3759fc48501d966933c  0009-nouveau-nvk-enable-Fermi-by-default-without-opt-in-e.patch
+4b3a23871376ccf51834eebe86af9e8b787f00b2305bf1483c64d65fa76a193d  0010-nouveau-nak-SM20-lower-al2p-to-iadd-on-Fermi.patch
+65f68bcd8acf8ace53491ccb57c85d92a5462f41435028419442bc8dd15ef087  0011-nouveau-nvk-conditional-fermi-drains-and-descriptor-cache.patch
+09b4cdd1a899efadc34a5598ae29d09e321c54dd82282589ec653810153665c5  0012-nouveau-nvk-fermi-tex-pool-and-flush.patch
+f98f82dc6e84ac283e44fd90a177ffed925f25f85eb4b286ff39ca4bac9034b1  0013-nouveau-nvk-enable-maxwell-compression.patch
+92d9c5da1f8f43c6758e2619f2c69f3d8a5950e0927111d2b640d7a1bfc0518e  0014-nouveau-nvk-skip-redundant-sync-exec.patch
+25ba3de2ee40227a59b40ce0e462a3c31e0574fb74b6234bcd09d4183153722c  0015-nouveau-nvk-page-align-compression.patch
+8d74f0d7d5a404e0d648c4ca43a1aae974c8d8f51a3be06c25eced28d8c97583  0016-nouveau-nvk-wayland-feedback-queue.patch
+a23e2fd464beeb8f0173d2116a50f45648ef8639c5548a45271110c9000e3e66  0017-nouveau-nvk-wayland-cross-gpu-explicit-sync.patch
+10a5a6a74480f612be1aa1e07363f2d756a0b2ee65944cfa40f55bc082b6618e  0018-nouveau-nvk-zcull-comp-page.patch
+01cfe9b0a557ff6e22e8a15fc498923c7c7ed4f7364f1ba0c1ec1da111a75a9e  0019-nouveau-nak-promote-literals-to-constant-bank.patch
+4505583cd1965c53c07a0f10ba4155f009dc1ace3db5f52edc896525ef905139  0020-nouveau-nvk-nak-vectorize-bounded-ubo-loads.patch
+375c05e4e1532f43ffef41fb94f2fa989de40793e37909fca92291b4ba4ac118  0021-nouveau-nvk-page-align-image-va.patch
+f80f2f3bb9eced267694b1a4bb5ba7d7ca3913aa8fac1fe99a7aa8c4e458e597  0022-nouveau-nvk-cbuf-promote-vertex-ubo.patch
+SUMS
+
+while read -r expected filename; do
+    [[ -n "$expected" && -n "$filename" ]] || continue
+    if [[ ! -s "$filename" ]]; then
+        curl --fail --location --retry 3 --retry-delay 2 \
+            "https://raw.githubusercontent.com/Twilight0/vulkan-nouveau-aliveos/${NVK_TAG}/${filename}" \
+            -o "$filename"
+    fi
+done < SHA256SUMS
+sha256sum --check SHA256SUMS
+
+printf '\n========== EXTRACT MESA AND APPLY ALL 22 PATCHES =========\n'
+tar -xf "mesa-${MESA_VERSION}.tar.xz" -C "$WORK/src"
+cd "$WORK/src/mesa-${MESA_VERSION}"
+while read -r expected filename; do
+    [[ "$filename" == *.patch ]] || continue
+    echo "Applying $filename"
+    patch --fuzz=0 -Np1 < "$WORK/downloads/$filename"
+done < <(tail -n +2 "$WORK/downloads/SHA256SUMS")
+echo "${MESA_VERSION}-aliveos.1" > VERSION
+
+printf '\n========== BUILD NVK ONLY =========\n'
+export CARGO_NET_OFFLINE=false
+export CARGO_HOME=/root/.cargo
+meson setup "$WORK/src/mesa-${MESA_VERSION}/build" \
+    --prefix=/usr \
+    --libdir=lib/x86_64-linux-gnu \
+    --buildtype=release \
+    --auto-features=auto \
+    -Dandroid-libbacktrace=disabled \
+    -Db_ndebug=true \
+    -Degl=disabled \
+    -Dexpat=enabled \
+    -Dgallium-drivers= \
+    -Dgallium-mediafoundation=disabled \
+    -Dgallium-rusticl=false \
+    -Dgallium-va=disabled \
+    -Dgbm=disabled \
+    -Dgles1=disabled \
+    -Dgles2=disabled \
+    -Dglvnd=disabled \
+    -Dglx=disabled \
+    -Dhtml-docs=disabled \
+    -Dintel-rt=disabled \
+    -Dlibunwind=disabled \
+    -Dllvm=enabled \
+    -Dmicrosoft-clc=disabled \
+    -Dplatforms=x11,wayland \
+    -Dshared-llvm=enabled \
+    -Dspirv-tools=enabled \
+    -Dteflon=false \
+    -Dvalgrind=disabled \
+    -Dvulkan-drivers=nouveau \
+    -Dvulkan-layers= \
+    -Dvulkan-manifest-per-architecture=false \
+    -Dxmlconfig=enabled \
+    -Dzlib=enabled \
+    -Dzstd=enabled
+
+# Keep memory use conservative on the 4-core GitHub runner.
+meson compile -C "$WORK/src/mesa-${MESA_VERSION}/build" -j 2
+
+printf '\n========== INSTALL ONLY THE PATCHED NVK ICD =========\n'
+STAGE="$WORK/stage"
+rm -rf "$STAGE"
+meson install -C "$WORK/src/mesa-${MESA_VERSION}/build" --destdir "$STAGE" --no-rebuild
+
+NVK_LIB=$(find "$STAGE/usr/lib" -type f -name 'libvulkan_nouveau.so' -print -quit)
+NVK_JSON=$(find "$STAGE/usr/share/vulkan/icd.d" -type f -name 'nouveau_icd.json' -print -quit)
+[[ -n "$NVK_LIB" && -s "$NVK_LIB" ]] || fail 'Patched libvulkan_nouveau.so was not produced.'
+[[ -n "$NVK_JSON" && -s "$NVK_JSON" ]] || fail 'Patched nouveau_icd.json was not produced.'
+
+install -D -m 0755 "$NVK_LIB" /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so
+install -D -m 0644 "$NVK_JSON" /usr/share/vulkan/icd.d/nouveau_icd.json
+ldconfig
+if ldd /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so | grep -q 'not found'; then
+    ldd /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so
+    fail 'The patched NVK library has unresolved runtime dependencies.'
+fi
+
+# Keep shared libraries required by the newly installed, locally-built NVK.
+while read -r library_path; do
+    [[ -n "$library_path" && -e "$library_path" ]] || continue
+    resolved_path=$(readlink -f "$library_path")
+    owner=$(dpkg-query -S "$resolved_path" 2>/dev/null | head -n1 | sed 's/: \/.*$//')
+    [[ -n "$owner" ]] && apt-mark manual "$owner" >/dev/null || true
+done < <(ldd /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so | awk '$2 == "=>" && $3 ~ /^\// {print $3}')
+
+# The build tools are not needed in the final Live filesystem.
+apt-mark auto "${BUILD_DEPS[@]}" >/dev/null || true
+DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y
+if ldd /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so | grep -q 'not found'; then
+    ldd /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so
+    fail 'A runtime dependency was removed during build-dependency cleanup.'
+fi
+
+printf '\n========== VERIFY FINAL KERNEL, DKMS AND NVK =========\n'
+[[ "$(find /boot -maxdepth 1 -type f -name 'vmlinuz-*' | wc -l)" -eq 1 ]] || fail 'Final image contains more than one kernel.'
+[[ "$(find /boot -maxdepth 1 -type f -name 'initrd.img-*' | wc -l)" -eq 1 ]] || fail 'Final image contains more than one initramfs.'
+[[ -s /usr/share/vulkan/icd.d/nouveau_icd.json ]] || fail 'NVK ICD manifest missing.'
+[[ -s /usr/lib/x86_64-linux-gnu/libvulkan_nouveau.so ]] || fail 'NVK library missing.'
+[[ -s "/lib/modules/$KERNEL_RELEASE/updates/dkms/nouveau.ko" || \
+   -s "/lib/modules/$KERNEL_RELEASE/updates/dkms/nouveau.ko.xz" || \
+   -s "/lib/modules/$KERNEL_RELEASE/updates/dkms/nouveau.ko.zst" ]] || \
+   fail 'DKMS Nouveau module is not present under updates/dkms.'
+
+echo "PASS: pinned kernel $KERNEL_RELEASE ($KERNEL_PACKAGE_VERSION)"
+echo "PASS: Nouveau DKMS $DKMS_VERSION built for $KERNEL_RELEASE"
+echo "PASS: patched Mesa NVK $MESA_VERSION installed"
+echo 'NOTE: Vulkan is deliberately not executed during image construction.'
+
+# Refresh initramfs after the safe modprobe policy and DKMS module are in place.
+update-initramfs -u -k "$KERNEL_RELEASE"
+lsinitramfs "/boot/initrd.img-$KERNEL_RELEASE" > "$WORK/initramfs-file-list.txt"
+# The initramfs may contain the module file, but modprobe is configured to refuse
+# automatic loading. The user command uses --ignore-install for deliberate loading.
+if ! grep -Eq 'modprobe\.d/fermi-nouveau-safe\.conf$' "$WORK/initramfs-file-list.txt"; then
+    fail 'The safe modprobe policy was not copied into the initramfs.'
+fi
+if [[ ! -L /etc/modules-load.d/nouveau.conf || "$(readlink /etc/modules-load.d/nouveau.conf)" != /dev/null ]]; then
+    fail 'The systemd Nouveau modules-load file is not masked.'
+fi
+
+echo 'PASS: custom Fermi image customization completed.'
+
+# Do not ship the Mesa source tree, object files, build directory or Cargo cache.
+rm -rf -- "$WORK" /root/.cargo
+apt-get clean
+
+echo 'PASS: temporary Mesa/Cargo build data removed from the final Live filesystem.'

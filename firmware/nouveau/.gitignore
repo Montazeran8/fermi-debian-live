@@ -1,0 +1,6 @@
+# Proprietary NVC1 firmware: keep local; never commit to the public repository.
+/nvc1_fuc409c
+/nvc1_fuc409d
+/nvc1_fuc41ac
+/nvc1_fuc41ad
+/SHA256SUMS

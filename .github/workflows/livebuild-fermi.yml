@@ -1,0 +1,44 @@
+name: Debian 13 Fermi i3 Custom Live
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-fermi-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Debian 13 Fermi i3 Live ISO
+        run: bash scripts/livebuild-fermi.sh
+
+      - name: Upload custom Live build report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fermi-debian13-i3-build-report
+          path: |
+            ${{ runner.temp }}/fermi-debian-live-custom/build.log
+            ${{ runner.temp }}/fermi-debian-live-custom/manifest.txt
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 14
+
+      - name: Upload custom Debian 13 Fermi ISO
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fermi-debian13-i3-nvk-live
+          path: ${{ runner.temp }}/fermi-debian-live-custom/config/binary.hybrid.iso
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
