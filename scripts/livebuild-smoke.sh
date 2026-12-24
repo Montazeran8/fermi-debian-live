@@ -129,6 +129,25 @@ linux-image-amd64
 ca-certificates
 PACKAGES
 
+# Create a local ISOLINUX theme with a valid empty bootlogo CPIO archive.
+if [[ ! -d /usr/share/live/build/bootloaders/isolinux ]]; then
+    echo "ERROR: Default ISOLINUX theme is missing."
+    exit 1
+fi
+
+mkdir -p config/bootloaders/isolinux
+
+cp -a \
+    /usr/share/live/build/bootloaders/isolinux/. \
+    config/bootloaders/isolinux/
+
+printf '' | cpio -o -H newc \
+    > config/bootloaders/isolinux/bootlogo
+
+echo "========== ISOLINUX BOOTLOGO =========="
+file config/bootloaders/isolinux/bootlogo
+ls -lh config/bootloaders/isolinux/bootlogo
+
 # Provide legacy Syslinux paths expected by Ubuntu live-build.
 mkdir -p config/includes.chroot/usr/lib/syslinux
 
@@ -164,6 +183,7 @@ sudo lb config \
     --bootstrap-flavour minimal \
     --apt-recommends false \
     --debian-installer false \
+    --syslinux-theme live-build \
     --bootappend-live 'boot=live components hostname=fermi-smoke username=user quiet'
 
 printf '\n%s\n' '========== BUILD ISO =========='
