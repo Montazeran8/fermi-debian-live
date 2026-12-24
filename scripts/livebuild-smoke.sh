@@ -47,6 +47,10 @@ on_error() {
         sudo chroot "$BUILD_DIR/chroot" \
             dpkg-query -W -f='${binary:Package} ${Version}\n' \
             'linux-image-*' 2>/dev/null || true
+
+        echo
+        echo "========== HELD PACKAGES =========="
+        sudo chroot "$BUILD_DIR/chroot" apt-mark showhold 2>/dev/null || true
     fi
 
     exit "$status"
@@ -165,98 +169,43 @@ ca-certificates
 syslinux-utils
 PACKAGES
 
-# Keep only the newest installed Linux kernel before binary stage.
-mkdir -p config/hooks/live
+# Keep the initially installed kernel meta-package from upgrading during
+# live-build's later binary-stage apt dist-upgrade.
+# Ubuntu's live-build 3.0~a57 processes local chroot hooks from config/hooks/*.chroot.
+mkdir -p config/hooks
 
-cat > config/hooks/live/999-purge-old-kernels.hook.chroot <<'HOOK'
-#!/bin/bash
-set -Eeuo pipefail
+cat > config/hooks/999-hold-kernel-meta.chroot <<'HOOK'
+#!/bin/sh
+set -eu
 
-echo "========== PURGE OLD KERNEL VERSIONS =========="
+echo "========== HOLD KERNEL META-PACKAGE =========="
 
-mapfile -t KERNEL_ROWS < <(
-    dpkg-query -W \
-        -f='${db:Status-Status}\t${Package}\t${Version}\n' \
-        'linux-image-[0-9]*' 2>/dev/null |
-    awk -F '\t' '$1 == "installed" { print $2 "\t" $3 }'
-)
-
-if [[ ${#KERNEL_ROWS[@]} -eq 0 ]]; then
-    echo "ERROR: No installed versioned Linux kernel packages found."
+if ! dpkg-query -W \
+    -f='${db:Status-Status}\n' \
+    linux-image-amd64 2>/dev/null | grep -qx installed; then
+    echo "ERROR: linux-image-amd64 is not installed."
     exit 1
 fi
 
-KEEP_PACKAGE=""
-KEEP_VERSION=""
+apt-mark hold linux-image-amd64
 
-for row in "${KERNEL_ROWS[@]}"; do
-    IFS=$'\t' read -r PACKAGE VERSION <<< "$row"
-
-    if [[ -z "$KEEP_VERSION" ]] || \
-       dpkg --compare-versions "$VERSION" gt "$KEEP_VERSION"; then
-        KEEP_PACKAGE="$PACKAGE"
-        KEEP_VERSION="$VERSION"
-    fi
-done
-
-echo "Keeping: $KEEP_PACKAGE ($KEEP_VERSION)"
-
-OLD_PACKAGES=()
-
-for row in "${KERNEL_ROWS[@]}"; do
-    IFS=$'\t' read -r PACKAGE VERSION <<< "$row"
-
-    if [[ "$PACKAGE" != "$KEEP_PACKAGE" ]]; then
-        OLD_PACKAGES+=("$PACKAGE")
-    fi
-done
-
-if [[ ${#OLD_PACKAGES[@]} -gt 0 ]]; then
-    echo "Removing old kernel packages:"
-    printf '  %s\n' "${OLD_PACKAGES[@]}"
-
-    DEBIAN_FRONTEND=noninteractive \
-        apt-get purge -y "${OLD_PACKAGES[@]}"
-
-    DEBIAN_FRONTEND=noninteractive \
-        apt-get autoremove --purge -y
-fi
-
-# Remove any stale kernel and initramfs files left in /boot.
-KEEP_RELEASE="${KEEP_PACKAGE#linux-image-}"
-
-for FILE in /boot/vmlinuz-* /boot/initrd.img-*; do
-    [[ -e "$FILE" ]] || continue
-
-    case "$(basename "$FILE")" in
-        "vmlinuz-$KEEP_RELEASE"|"initrd.img-$KEEP_RELEASE")
-            ;;
-        *)
-            rm -f -- "$FILE"
-            ;;
-    esac
-done
-
-echo "========== VERIFY REMAINING KERNEL FILES =========="
-
-find /boot -maxdepth 1 -type f \
-    \( -name 'vmlinuz-*' -o -name 'initrd.img-*' \) \
-    -printf '%f\n' | sort -V
-
-if [[ ! -s "/boot/vmlinuz-$KEEP_RELEASE" ]]; then
-    echo "ERROR: Expected kernel image is missing."
+if ! apt-mark showhold | grep -Fxq linux-image-amd64; then
+    echo "ERROR: Failed to hold linux-image-amd64."
     exit 1
 fi
 
-if [[ ! -s "/boot/initrd.img-$KEEP_RELEASE" ]]; then
-    echo "ERROR: Expected initramfs is missing."
-    exit 1
-fi
-
-echo "PASS: Only the newest kernel remains."
+echo "PASS: linux-image-amd64 is held."
 HOOK
 
-chmod +x config/hooks/live/999-purge-old-kernels.hook.chroot
+chmod +x config/hooks/999-hold-kernel-meta.chroot
+
+echo "========== REGISTERED CHROOT HOOKS =========="
+find config/hooks -maxdepth 1 -type f -name '*.chroot' -printf '%f\n' | sort
+
+if [[ ! -x config/hooks/999-hold-kernel-meta.chroot ]]; then
+    echo "ERROR: Kernel hold hook is missing or not executable."
+    exit 1
+fi
 
 # Create a local ISOLINUX theme with a valid empty bootlogo CPIO archive.
 if [[ ! -d /usr/share/live/build/bootloaders/isolinux ]]; then
@@ -298,7 +247,7 @@ install -D -m 0644 \
     /usr/lib/syslinux/modules/bios/vesamenu.c32 \
     config/includes.chroot/usr/lib/syslinux/vesamenu.c32
 
-echo "========== SYS­LINUX COMPATIBILITY FILES =========="
+echo "========== SYSLINUX COMPATIBILITY FILES =========="
 ls -lh config/includes.chroot/usr/lib/syslinux/
 
 sudo lb config \
@@ -335,15 +284,23 @@ cat config/archives/00-debian-security.list.binary
 printf '\n%s\n' '========== BUILD ISO =========='
 sudo lb build
 
-# Verify that the Debian Trixie security repository was used.
-if ! grep -Eiq \
-    'security\.debian\.org/debian-security.*trixie-security|trixie-security.*InRelease' \
-    "$LOG_FILE"; then
-    echo "ERROR: Debian Trixie security repository was not detected in build.log."
+# Confirm that the chroot hook ran and held the kernel meta-package.
+if ! grep -Fq 'PASS: linux-image-amd64 is held.' "$LOG_FILE"; then
+    echo "ERROR: Kernel hold hook did not run successfully."
     exit 1
 fi
 
-echo "PASS: Debian Trixie security repository was detected."
+echo "PASS: Kernel meta-package hold was applied during the build."
+
+# Require a successful security InRelease fetch; do not accept Ign/Err lines.
+if ! grep -Eiq \
+    '^(Hit|Get):[0-9]+ https://security\.debian\.org/debian-security trixie-security InRelease' \
+    "$LOG_FILE"; then
+    echo "ERROR: Debian Trixie security repository was not successfully reached."
+    exit 1
+fi
+
+echo "PASS: Debian Trixie security repository InRelease was fetched successfully."
 
 printf '\n%s\n' '========== VERIFY ISO =========='
 ISO_FILE="$(find "$BUILD_DIR" -maxdepth 1 -type f -name '*.iso' -print -quit)"
