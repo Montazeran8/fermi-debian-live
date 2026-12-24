@@ -165,6 +165,99 @@ ca-certificates
 syslinux-utils
 PACKAGES
 
+# Keep only the newest installed Linux kernel before binary stage.
+mkdir -p config/hooks/live
+
+cat > config/hooks/live/999-purge-old-kernels.hook.chroot <<'HOOK'
+#!/bin/bash
+set -Eeuo pipefail
+
+echo "========== PURGE OLD KERNEL VERSIONS =========="
+
+mapfile -t KERNEL_ROWS < <(
+    dpkg-query -W \
+        -f='${db:Status-Status}\t${Package}\t${Version}\n' \
+        'linux-image-[0-9]*' 2>/dev/null |
+    awk -F '\t' '$1 == "installed" { print $2 "\t" $3 }'
+)
+
+if [[ ${#KERNEL_ROWS[@]} -eq 0 ]]; then
+    echo "ERROR: No installed versioned Linux kernel packages found."
+    exit 1
+fi
+
+KEEP_PACKAGE=""
+KEEP_VERSION=""
+
+for row in "${KERNEL_ROWS[@]}"; do
+    IFS=$'\t' read -r PACKAGE VERSION <<< "$row"
+
+    if [[ -z "$KEEP_VERSION" ]] || \
+       dpkg --compare-versions "$VERSION" gt "$KEEP_VERSION"; then
+        KEEP_PACKAGE="$PACKAGE"
+        KEEP_VERSION="$VERSION"
+    fi
+done
+
+echo "Keeping: $KEEP_PACKAGE ($KEEP_VERSION)"
+
+OLD_PACKAGES=()
+
+for row in "${KERNEL_ROWS[@]}"; do
+    IFS=$'\t' read -r PACKAGE VERSION <<< "$row"
+
+    if [[ "$PACKAGE" != "$KEEP_PACKAGE" ]]; then
+        OLD_PACKAGES+=("$PACKAGE")
+    fi
+done
+
+if [[ ${#OLD_PACKAGES[@]} -gt 0 ]]; then
+    echo "Removing old kernel packages:"
+    printf '  %s\n' "${OLD_PACKAGES[@]}"
+
+    DEBIAN_FRONTEND=noninteractive \
+        apt-get purge -y "${OLD_PACKAGES[@]}"
+
+    DEBIAN_FRONTEND=noninteractive \
+        apt-get autoremove --purge -y
+fi
+
+# Remove any stale kernel and initramfs files left in /boot.
+KEEP_RELEASE="${KEEP_PACKAGE#linux-image-}"
+
+for FILE in /boot/vmlinuz-* /boot/initrd.img-*; do
+    [[ -e "$FILE" ]] || continue
+
+    case "$(basename "$FILE")" in
+        "vmlinuz-$KEEP_RELEASE"|"initrd.img-$KEEP_RELEASE")
+            ;;
+        *)
+            rm -f -- "$FILE"
+            ;;
+    esac
+done
+
+echo "========== VERIFY REMAINING KERNEL FILES =========="
+
+find /boot -maxdepth 1 -type f \
+    \( -name 'vmlinuz-*' -o -name 'initrd.img-*' \) \
+    -printf '%f\n' | sort -V
+
+if [[ ! -s "/boot/vmlinuz-$KEEP_RELEASE" ]]; then
+    echo "ERROR: Expected kernel image is missing."
+    exit 1
+fi
+
+if [[ ! -s "/boot/initrd.img-$KEEP_RELEASE" ]]; then
+    echo "ERROR: Expected initramfs is missing."
+    exit 1
+fi
+
+echo "PASS: Only the newest kernel remains."
+HOOK
+
+chmod +x config/hooks/live/999-purge-old-kernels.hook.chroot
+
 # Create a local ISOLINUX theme with a valid empty bootlogo CPIO archive.
 if [[ ! -d /usr/share/live/build/bootloaders/isolinux ]]; then
     echo "ERROR: Default ISOLINUX theme is missing."
