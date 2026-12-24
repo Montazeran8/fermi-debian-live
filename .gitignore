@@ -1,0 +1,6 @@
+*.iso
+*.img
+*.vhdx
+*.log
+build/
+cache/

@@ -1,0 +1,24 @@
+name: Runner preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fermi-runner-preflight
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    name: Inspect standard GitHub-hosted VM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run runner diagnostics
+        shell: bash
+        run: bash scripts/runner-preflight.sh
