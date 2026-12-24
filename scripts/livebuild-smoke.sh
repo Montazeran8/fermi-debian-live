@@ -72,7 +72,24 @@ fi
 echo "========== PATCHED CONTENTS URL =========="
 grep -n 'main/Contents-' "$LB_KERNEL_SCRIPT"
 
-printf '\n%s\n' '========== TOOL VERSIONS =========='
+# Fix legacy rsvg command in Ubuntu live-build.
+LB_SYSLINUX_SCRIPT="/usr/lib/live/build/lb_binary_syslinux"
+
+if [[ ! -f "$LB_SYSLINUX_SCRIPT" ]]; then
+    echo "ERROR: live-build syslinux script not found."
+    exit 1
+fi
+
+sudo sed -i \
+    -e 's|chroot/usr/bin/rsvg librsvg2-bin|chroot/usr/bin/rsvg-convert librsvg2-bin|g' \
+    -e 's|/usr/bin/rsvg ]|/usr/bin/rsvg-convert ]|g' \
+    -e 's|Echo_error "/usr/bin/rsvg - no such file"|Echo_error "/usr/bin/rsvg-convert - no such file"|g' \
+    -e 's|Chroot chroot "rsvg --format png --height 480 --width 640 splash.svg splash.png"|Chroot chroot "rsvg-convert --format png --height 480 --width 640 splash.svg -o splash.png"|g' \
+    -e 's|rsvg --format png --height 480 --width 640 "${_TARGET}/splash.svg" "${_TARGET}/splash.png"|rsvg-convert --format png --height 480 --width 640 "${_TARGET}/splash.svg" -o "${_TARGET}/splash.png"|g' \
+    "$LB_SYSLINUX_SCRIPT"
+
+echo "========== PATCHED RSVG COMMANDS =========="
+grep -n 'rsvg' "$LB_SYSLINUX_SCRIPT"
 
 printf '\n%s\n' '========== TOOL VERSIONS =========='
 lb --version
