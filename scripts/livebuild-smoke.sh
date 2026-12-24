@@ -127,6 +127,7 @@ live-boot
 systemd-sysv
 linux-image-amd64
 ca-certificates
+syslinux-utils
 PACKAGES
 
 # Create a local ISOLINUX theme with a valid empty bootlogo CPIO archive.
