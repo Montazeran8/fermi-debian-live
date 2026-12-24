@@ -12,12 +12,43 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 
 on_error() {
     local status=$?
+
     echo
     echo "ERROR: Debian Live smoke build failed (exit=$status)."
     echo "Build directory: $BUILD_DIR"
     echo "Log file: $LOG_FILE"
     echo "Last 100 log lines:"
     tail -n 100 "$LOG_FILE" || true
+
+    echo
+    echo "========== KERNEL FILE DIAGNOSTICS =========="
+
+    for dir in "$BUILD_DIR/chroot/boot" "$BUILD_DIR/binary/live"; do
+        echo
+        echo "Directory: $dir"
+
+        if [[ -d "$dir" ]]; then
+            sudo find "$dir" -maxdepth 1 \
+                \( -name 'vmlinuz*' -o -name 'initrd.img*' \) \
+                -printf '%f\n' | sort -V || true
+        else
+            echo "Directory does not exist."
+        fi
+    done
+
+    echo
+    echo "========== LIVE-BUILD KERNEL CONFIG =========="
+    grep -hE '^LB_LINUX_(FLAVOURS|PACKAGES)=' \
+        "$BUILD_DIR/config/"{common,binary,chroot} 2>/dev/null || true
+
+    if [[ -d "$BUILD_DIR/chroot" ]]; then
+        echo
+        echo "========== INSTALLED KERNEL PACKAGES =========="
+        sudo chroot "$BUILD_DIR/chroot" \
+            dpkg-query -W -f='${binary:Package} ${Version}\n' \
+            'linux-image-*' 2>/dev/null || true
+    fi
+
     exit "$status"
 }
 trap on_error ERR
