@@ -46,10 +46,33 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommen
     syslinux-common \
     syslinux-utils \
     grub-pc-bin \
-    grub-efi-amd64-bin \
+        grub-efi-amd64-bin \
     mtools \
     dosfstools \
     ca-certificates
+
+# Fix the outdated Contents index URL in Ubuntu live-build.
+LB_KERNEL_SCRIPT="/usr/lib/live/build/lb_chroot_linux-image"
+
+if [[ ! -f "$LB_KERNEL_SCRIPT" ]]; then
+    echo "ERROR: live-build kernel script not found."
+    exit 1
+fi
+
+sudo sed -i \
+    -e 's|${LB_PARENT_DISTRIBUTION}/Contents-${LB_ARCHITECTURES}.gz|${LB_PARENT_DISTRIBUTION}/main/Contents-${LB_ARCHITECTURES}.gz|g' \
+    -e 's|${LB_DISTRIBUTION}/Contents-${LB_ARCHITECTURES}.gz|${LB_DISTRIBUTION}/main/Contents-${LB_ARCHITECTURES}.gz|g' \
+    "$LB_KERNEL_SCRIPT"
+
+if grep -nE '\$\{LB_(PARENT_)?DISTRIBUTION\}/Contents-' "$LB_KERNEL_SCRIPT"; then
+    echo "ERROR: Contents URL patch was not applied."
+    exit 1
+fi
+
+echo "========== PATCHED CONTENTS URL =========="
+grep -n 'main/Contents-' "$LB_KERNEL_SCRIPT"
+
+printf '\n%s\n' '========== TOOL VERSIONS =========='
 
 printf '\n%s\n' '========== TOOL VERSIONS =========='
 lb --version
