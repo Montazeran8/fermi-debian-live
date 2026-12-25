@@ -176,6 +176,7 @@ libegl-mesa0
 libvulkan1
 libxcb-keysyms1
 vulkan-tools
+syslinux-utils
 PACKAGES
 
 # The kernel and headers are selected in the chroot hook from Trixie Backports.
