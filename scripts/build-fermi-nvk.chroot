@@ -138,7 +138,7 @@ BUILD_DEPS=(
     build-essential gcc-14 make bc
     bison cbindgen-web bindgen clang cmake flex glslang-tools
     libdrm-dev libexpat1-dev libdisplay-info-dev libclang-dev
-    libvulkan-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev
+    libvulkan-dev libwayland-bin libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev
     libxrandr-dev libxshmfence-dev libxfixes-dev libxext-dev
     libxcb-keysyms1-dev libxcb-glx0-dev libxcb-shm0-dev
     libxcb-dri2-0-dev libxcb-dri3-dev libxcb-present-dev
@@ -150,6 +150,30 @@ BUILD_DEPS=(
     llvm-spirv-19
 )
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${BUILD_DEPS[@]}"
+printf '\n========== UPGRADE WAYLAND-SCANNER FOR PROTOCOLS 1.49 =========\n'
+WAYLAND_SCANNER_PACKAGE='libwayland-bin'
+WAYLAND_SCANNER_PACKAGE_VERSION='1.26.0-1~bpo13+1'
+
+WAYLAND_SCANNER_CANDIDATE=$(apt-cache policy "$WAYLAND_SCANNER_PACKAGE" | awk '/Candidate:/ {print $2; exit}')
+echo "$WAYLAND_SCANNER_PACKAGE candidate: ${WAYLAND_SCANNER_CANDIDATE:-none}"
+
+[[ "$WAYLAND_SCANNER_CANDIDATE" == "$WAYLAND_SCANNER_PACKAGE_VERSION" ]] || {
+    apt-cache policy "$WAYLAND_SCANNER_PACKAGE" || true
+    fail "Expected $WAYLAND_SCANNER_PACKAGE=$WAYLAND_SCANNER_PACKAGE_VERSION in trixie-backports; candidate is ${WAYLAND_SCANNER_CANDIDATE:-none}."
+}
+
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    -t trixie-backports \
+    "$WAYLAND_SCANNER_PACKAGE=$WAYLAND_SCANNER_PACKAGE_VERSION"
+
+WAYLAND_SCANNER_INSTALLED=$(dpkg-query -W -f='${Version}' "$WAYLAND_SCANNER_PACKAGE" 2>/dev/null || true)
+[[ "$WAYLAND_SCANNER_INSTALLED" == "$WAYLAND_SCANNER_PACKAGE_VERSION" ]] || \
+    fail "Unexpected libwayland-bin version: ${WAYLAND_SCANNER_INSTALLED:-missing}"
+
+WAYLAND_SCANNER_VERSION=$(wayland-scanner --version 2>&1)
+echo "$WAYLAND_SCANNER_VERSION"
+grep -Eq '1\.26\.0' <<< "$WAYLAND_SCANNER_VERSION" || \
+    fail "The active wayland-scanner is not version 1.26.0."
 
 printf '\n========== DOWNLOAD AND VERIFY MESA 26.3.2 SOURCES =========\n'
 rm -rf "$WORK"
