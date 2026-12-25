@@ -180,9 +180,36 @@ rm -rf "$WORK"
 mkdir -p "$WORK/downloads" "$WORK/src"
 cd "$WORK/downloads"
 
-curl --fail --location --retry 3 --retry-delay 2 \
-    "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz" \
-    -o "mesa-${MESA_VERSION}.tar.xz"
+MESA_ARCHIVE="mesa-${MESA_VERSION}.tar.xz"
+MESA_ARCHIVE_SHA256='a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
+MESA_ARCHIVE_URLS=(
+    "https://deb.debian.org/debian/pool/main/m/mesa/mesa_${MESA_VERSION}.orig.tar.xz"
+    "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
+)
+
+MESA_ARCHIVE_OK=0
+
+for source_url in "${MESA_ARCHIVE_URLS[@]}"; do
+    echo "Trying Mesa source: $source_url"
+    rm -f "$MESA_ARCHIVE"
+
+    if curl --fail --location --connect-timeout 20 --max-time 900 \
+        --retry 1 --retry-delay 2 \
+        "$source_url" -o "$MESA_ARCHIVE"; then
+
+        if printf '%s  %s\n' "$MESA_ARCHIVE_SHA256" "$MESA_ARCHIVE" | sha256sum --check --status; then
+            echo "PASS: Mesa source archive checksum verified."
+            MESA_ARCHIVE_OK=1
+            break
+        fi
+
+        echo "WARNING: Checksum mismatch from $source_url."
+    else
+        echo "WARNING: Download failed from $source_url."
+    fi
+done
+
+[[ "$MESA_ARCHIVE_OK" -eq 1 ]] || fail 'Could not download and verify Mesa source archive from any configured source.'
 
 cat > SHA256SUMS <<'SUMS'
 a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d  mesa-26.3.2.tar.xz
